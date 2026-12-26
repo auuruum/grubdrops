@@ -29,6 +29,7 @@ func (s *server) routesAccounts(r chi.Router) {
 	r.Delete("/accounts/{id}", s.deleteAccount)
 	r.Put("/accounts/{id}/enabled", s.setAccountEnabled)
 	r.Put("/accounts/{id}/skip-sleep", s.setAccountSkipSleep)
+	r.Put("/accounts/{id}/filler", s.setAccountFiller)
 	r.Put("/accounts/{id}/streaks-over-drops", s.setAccountStreaksOverDrops)
 	r.Put("/accounts/{id}/points-mode", s.setAccountPointsMode)
 	r.Post("/accounts/{id}/twitch/device", s.twitchDeviceStart)
@@ -66,6 +67,7 @@ type accountJSON struct {
 	SkipCount    int     `json:"skip_count"`  // its skips that are on its list
 	ExtraCount   int     `json:"extra_count"` // its extra games that are not on its list
 	SkipSleep    bool    `json:"skip_sleep"`  // true: ignores the sleep window
+	Filler       bool    `json:"filler"`      // true: mines other games once its own have no live drop
 	PointsMode   string  `json:"points_mode"` // off, drops_points or points_only
 	// StreaksOverDrops is default (the global setting), on or off: on lets
 	// a Twitch drop watch leave for a Points watch channel owed its watch
@@ -128,6 +130,9 @@ func (s *server) listAccounts(w http.ResponseWriter, r *http.Request) {
 			PointsMode: a.PointsMode,
 
 			StreaksOverDrops: a.StreaksOverDrops,
+		}
+		if item.Filler, err = store.FillerOn(ctx, s.d.Q, a.ID); err != nil {
+			slog.Warn("accounts: filler lookup failed", "kind", "error", "account", a.ID, "err", err)
 		}
 		if c, ok := counts[a.ID]; ok {
 			item.GameCount, item.SkipCount, item.ExtraCount = c.Games, c.Skips, c.Extras
@@ -336,6 +341,31 @@ func (s *server) setAccountSkipSleep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.accountSettingsChanged(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setAccountFiller turns mining other games, once the account's own have no
+// live drop, on or off. The runner is rebuilt so a filler watch ends at once.
+func (s *server) setAccountFiller(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		Filler *bool `json:"filler"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if body.Filler == nil {
+		writeErr(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	if _, ok := s.account(w, r, id); !ok {
+		return
+	}
+	if err := store.SetFiller(r.Context(), s.d.Q, id, *body.Filler); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	s.accountChanged(id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -703,6 +733,9 @@ func (s *server) purgeAccount(ctx context.Context, id string) error {
 	qtx := s.d.Q.WithTx(tx)
 
 	if err := qtx.DeleteAccountSession(ctx, id); err != nil {
+		return err
+	}
+	if err := store.SetFiller(ctx, qtx, id, true); err != nil {
 		return err
 	}
 	if err := qtx.ClearAccountSkips(ctx, id); err != nil {

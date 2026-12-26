@@ -465,6 +465,7 @@ func (ro *roster) runnerConfig(ctx context.Context, a gen.Account, b platform.Ba
 		AccountID: a.ID, AccountLabel: store.AccountName(a), Platform: a.Platform,
 		Backend: b, Session: sess,
 		Games:           games,
+		Filler:          ro.fillerFor(a.ID),
 		Notifier:        ro.notifier,
 		Claims:          &claimLog{ro: ro},
 		Skips:           ro.skips,
@@ -538,6 +539,20 @@ func (ro *roster) blockedChannelsFor(id string) func() []string {
 			ro.log().Warn("read blocked channels failed", "kind", "error", "account", id, "err", err)
 		}
 		return list
+	}
+}
+
+// fillerFor is the runner's Filler for the account: its switch and the games
+// hidden from Discover, read live. A failed read mines only its own games.
+func (ro *roster) fillerFor(id string) func(game string) bool {
+	return func(game string) bool {
+		ctx, cancel := context.WithTimeout(ro.ctx, 5*time.Second)
+		defer cancel()
+		ok, err := store.FillerGame(ctx, ro.q, id, game)
+		if err != nil {
+			ro.log().Warn("read filler games failed", "kind", "error", "account", id, "err", err)
+		}
+		return ok
 	}
 }
 
